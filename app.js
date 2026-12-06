@@ -87,7 +87,7 @@ let saved = new Set();
 try { saved = new Set(JSON.parse(localStorage.getItem(SAVED_KEY)) || []); } catch {}
 function toggleSaved(train) {
   if (saved.has(train)) saved.delete(train);
-  else if (saved.size >= Pro.limit("saved")) return Pro.show(`Free accounts can save ${Pro.FREE.saved} train.`);
+  else if (saved.size >= Pro.limit("saved")) return Pro.show(`The free version saves ${Pro.FREE.saved} train. Pro saves as many as you like.`);
   else saved.add(train);
   try { localStorage.setItem(SAVED_KEY, JSON.stringify([...saved])); } catch {}
   render();
@@ -158,7 +158,7 @@ async function loadTrainTime() {
 }
 async function loadLive() {
   const [tt, rt] = await Promise.allSettled([OFFICIAL_ONLY ? Promise.reject(new Error("off")) : loadTrainTime(), loadGtfsRt()]);
-  if (tt.status === "rejected" && rt.status === "rejected") { state.error = "Live data unavailable (" + rt.reason.message + ")"; return; }
+  if (tt.status === "rejected" && rt.status === "rejected") { state.error = "Can’t reach live train info right now, so you’re seeing the regular timetable."; return; }
   state.liveAt = Date.now(); state.error = null;
 }
 
@@ -196,7 +196,7 @@ function card({ t, date, sched, actual, live }) {
   const now = Date.now(), mins = Math.round((actual - now) / 60000);
   const late = Math.round((actual - sched) / 60000);
   const route = state.schedule.routes[t.r] || { name: "", color: "#888" };
-  const when = live?.canceled ? "Canceled" : mins < 0 ? "departed" : mins === 0 ? "now" : `in ${mins} min`;
+  const when = live?.canceled ? "Canceled" : mins < 0 ? "left" : mins === 0 ? "leaving now" : `in ${mins} min`;
   const m = minsTo(t);
   const arrive = m != null ? ` · ${esc(destName())} ${fmtTime(actual + m * 60000)}` : "";
   let badge, where = "";
@@ -204,32 +204,38 @@ function card({ t, date, sched, actual, live }) {
   const level = (tr) => tr[0] === "3" ? "Lower" : "Upper";
   const trk = (kind, lbl, tr, foot) => `<div class="trk ${kind}"><div class="lbl">${lbl}</div>`
     + `<div class="num">${tr}</div><div class="pct">${foot}</div></div>`;
-  const warn = live?.unusual ? `<br><span class="late">⚠ MTA flags an unusual track for this train today</span>` : "";
+  const warn = live?.unusual ? `<br><span class="late">⚠ Heads up: this train isn’t using its usual track today.</span>` : "";
   const planned = live?.planned || state.planned[t.n]?.[date] || "";
   if (live?.track) {
-    badge = trk("posted", "Posted", live.track, level(live.track));
-    where = `<div class="where"><b>Track ${live.track}</b> · ${level(live.track)} level — head down now.${warn}</div>`;
+    badge = trk("posted", "Confirmed", live.track, level(live.track));
+    where = `<div class="where"><b>Track ${live.track} is posted.</b> Head to the ${level(live.track).toLowerCase()} level.${warn}</div>`;
   } else if (planned) {
     const rel = planReliability(date), hist = predict(t, date);
     badge = trk("guess", "Planned", planned, level(planned));
-    const histNote = hist && hist.ranked[0].track !== planned ? ` · history says ${hist.ranked[0].track} ${pct(hist.ranked[0].p)}` : "";
-    where = `<div class="where"><b>Track ${planned}</b> · ${level(planned)} level`
-      + `<br><span class="alts">MTA's planned track${rel ? ` · right platform ${pct(rel.platform)} of the time, exact track ${pct(rel.track)} (${rel.n} departures)` : " · accuracy shown once a few days of data are in"}${histNote}</span>${warn}</div>`;
+    const histNote = hist && hist.ranked[0].track !== planned ? ` This train has often used track ${hist.ranked[0].track}, though.` : "";
+    const outOf10 = rel && Math.round(rel.track * 10);
+    const relNote = !rel ? "This is the MTA’s plan. It can still change before the track is posted."
+      : rel.track >= 0.8 ? "This is the MTA’s plan, and it usually holds."
+      : `This is the MTA’s plan. Lately it’s been right about ${outOf10} out of 10 times, so watch for a change.`;
+    where = `<div class="where"><b>Probably track ${planned}</b> (${level(planned).toLowerCase()} level)`
+      + `<br><span class="alts">${relNote}${histNote}</span>${warn}</div>`;
   } else {
     const p = predict(t, date);
     if (p) {
-      const top = p.ranked[0], alts = p.ranked.slice(1, 3).map(x => `${x.track} ${pct(x.p)}`).join(", ");
-      badge = trk("guess", "Likely", top.track, `${level(top.track)} · ${pct(top.p)}`);
-      where = `<div class="where"><b>Track ${top.track}</b> · ${level(top.track)} level`
-        + `<br><span class="alts">From ${p.n} past ${p.n === 1 ? "trip" : "trips"} of ${p.basis}${alts ? " · also " + alts : ""}</span></div>`;
+      const top = p.ranked[0], alts = p.ranked.slice(1, 3).map(x => x.track);
+      const basis = p.basis === "this train" ? `the last ${p.n === 1 ? "time" : p.n + " times"} this train ran` : "similar trains around this time";
+      badge = trk("guess", "Best guess", top.track, `${level(top.track)} · ${pct(top.p)}`);
+      where = `<div class="where"><b>Probably track ${top.track}</b> (${level(top.track).toLowerCase()} level)`
+        + `<br><span class="alts">Our guess, based on ${basis}.${alts.length ? ` Could also be ${alts.join(" or ")}.` : ""}</span></div>`;
     } else {
-      badge = `<div class="trk none"><div class="lbl">Track</div><div class="num">?</div><div class="pct">no history yet</div></div>`;
+      badge = `<div class="trk none"><div class="lbl">Track</div><div class="num">?</div><div class="pct">not posted yet</div></div>`;
+      where = `<div class="where"><span class="alts">No guess yet. The track usually posts about 10 minutes before the train leaves.</span></div>`;
     }
   }
   const star = saved.has(t.n);
   const day = state.filter === "mine" && date !== ymd(now) && date > ymd(now) ? `<small>tomorrow</small>` : "";
   return `<article class="card${mins < 0 ? " past" : ""}${live?.canceled ? " canceled" : ""}" style="--rc:${esc(route.color)}" data-train="${esc(t.n)}" data-date="${date}">
-    <div class="time">${fmtTime(actual)}${day}<small>${when}</small><button class="star${star ? " on" : ""}" data-star="${esc(t.n)}" aria-label="${star ? "Remove from" : "Add to"} My trains">${star ? "★" : "☆"}</button></div>
+    <div class="time">${fmtTime(actual)}${day}<small>${when}</small><button class="star${star ? " on" : ""}" data-star="${esc(t.n)}" aria-label="${star ? "Remove from" : "Save to"} my trains">${star ? "★" : "☆"}</button></div>
     ${badge}
     <div class="sub">${esc(t.h)} · Train ${esc(t.n)}${late > 0 ? ` · <span class="late">${late} min late</span>` : ""}</div>
     <div class="sub">${esc(route.name)}${arrive} · <span class="hist-link">Track history ›</span></div>
@@ -240,11 +246,11 @@ function card({ t, date, sched, actual, live }) {
 function render() {
   if (!state.schedule) return;
   const list = departures();
-  const emptyMine = `<div class="empty">No saved trains yet.<br>Tap ☆ next to a train's time to add it here.</div>`;
+  const emptyMine = `<div class="empty">You haven’t saved any trains yet.<br>Tap the ☆ next to a train’s time and it’ll show up here.</div>`;
   document.getElementById("list").innerHTML = list.length ? list.map(card).join("")
-    : state.filter === "mine" ? (saved.size ? `<div class="empty">None of your saved trains run in the next 24 hours.</div>` : emptyMine) : `<div class="empty">No ${state.filter === "direct" ? "direct " + esc(destName()) + " " : ""}trains in the next ${WINDOW_AFTER / 3600} hours.${state.filter === "direct" && destName() !== "Jamaica" ? "<br>Try “All trains” and change at Jamaica." : ""}</div>`;
+    : state.filter === "mine" ? (saved.size ? `<div class="empty">None of your saved trains run in the next 24 hours.</div>` : emptyMine) : `<div class="empty">No ${state.filter === "direct" ? "direct trains to " + esc(destName()) : "trains"} in the next ${WINDOW_AFTER / 3600} hours.${state.filter === "direct" && destName() !== "Jamaica" ? "<br>Try “All trains” and change at Jamaica." : ""}</div>`;
   document.getElementById("status").textContent = state.error
-    || (state.liveAt ? `Live · updated ${fmtTime(state.liveAt)}` : "Schedule only");
+    || (state.liveAt ? `Live · updated ${fmtTime(state.liveAt)}` : "Showing the regular timetable");
 }
 
 // ---------- track history for one train ----------
@@ -263,15 +269,15 @@ function showHistory(train) {
   for (const [d, tr] of days) { const p = state.planned[train]?.[d]; if (p) { compared++; if (p === tr) match++; } }
   const fmtDay = (d) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric" }).format(gtfsToEpoch(d, 43200));
   const rows = shown.map(([d, tr]) => { const p = state.planned[train]?.[d];
-    return `<li><span>${fmtDay(d)}</span><b>${tr}</b><span class="muted">${p && p !== tr ? `planned ${p}` : p ? "as planned" : ""}</span></li>`; }).join("");
+    return `<li><span>${fmtDay(d)}</span><b>${tr}</b><span class="muted">${p && p !== tr ? `plan said ${p}` : p ? "as planned" : ""}</span></li>`; }).join("");
   const hidden = days.length - shown.length;
   document.getElementById("hist-title").textContent = `Train ${train}` + (trip ? ` · ${fmtTime(gtfsToEpoch(today, trip.d))} to ${trip.h}` : "");
   document.getElementById("hist-body").innerHTML = days.length ? `
-    <p class="muted">Tracks used on ${days.length} recorded ${days.length === 1 ? "day" : "days"}${compared ? ` · MTA plan held ${match} of ${compared}` : ""}</p>
+    <p class="muted">Tracks this train used over ${days.length} ${days.length === 1 ? "day" : "days"}${compared ? `. The MTA’s plan was right ${match} of ${compared} times.` : "."}</p>
     <div class="bars">${bars}</div>
     <ul class="hist-days">${rows}</ul>
     ${hidden ? `<button class="link pro-more">See ${hidden} older ${hidden === 1 ? "day" : "days"} with Pro</button>` : ""}`
-    : `<p class="muted">No track history for this train yet. It builds up automatically every day the train runs.</p>`;
+    : `<p class="muted">No history for this train yet. It fills in by itself each day the train runs.</p>`;
   document.getElementById("hist").showModal();
 }
 
@@ -328,7 +334,7 @@ function setFilter(f) {
     d.addEventListener("click", (e) => { if (e.target === d || e.target.closest(".close")) d.close(); });
   }
   document.getElementById("hist").addEventListener("click", (e) => {
-    if (e.target.closest(".pro-more")) Pro.show(`Free accounts see the last ${Pro.FREE.historyDays} days.`);
+    if (e.target.closest(".pro-more")) Pro.show(`The free version shows the last ${Pro.FREE.historyDays} days. Pro shows everything.`);
   });
   document.getElementById("list").addEventListener("click", async (e) => {
     const st = e.target.closest(".star"); if (st) return toggleSaved(st.dataset.star);
@@ -336,7 +342,7 @@ function setFilter(f) {
     if (c && !b) return showHistory(c.dataset.train);
     if (!b || b.disabled) return;
     b.disabled = true; b.textContent = "Saving…";
-    try { await Alerts.toggle(b.dataset.train, b.dataset.date); } catch (err) { alert("Couldn't set the alert: " + err.message); }
+    try { await Alerts.toggle(b.dataset.train, b.dataset.date); } catch (err) { alert("Sorry, that alert didn’t save. " + err.message); }
     render();
   });
   try { await loadStatic(); } catch (e) { document.getElementById("status").textContent = "Couldn't load schedule: " + e.message; return; }

@@ -6,10 +6,10 @@ const Pro = (() => {
   const KEY = "gcm-pro";
   const FREE = { saved: 1, daily: 1, historyDays: 7 };   // limits for free users once REQUIRED is on
   const FEATURES = [
-    ["★", "My trains", "Save your regular trains and see them first, whichever station you pick."],
-    ["🔁", "Every-day alerts", "Track-posted alerts for your commute every day it runs, without re-arming."],
-    ["⏱", "Delay & cancellation alerts", "A push when your train runs 5+ minutes late or is canceled."],
-    ["📊", "Full track history", "Every day's track for each train, and how often the MTA's plan held."],
+    ["★", "Save your trains", "Keep your usual trains in one place, one tap away."],
+    ["🔁", "Daily track alerts", "Set it once and get your track every day your train runs."],
+    ["⏱", "Late and canceled alerts", "Find out right away if your train is running late or canceled."],
+    ["📊", "Full track history", "See every track your train has used, and how often the MTA’s plan held up."],
   ];
 
   let unlockedFlag = false;
@@ -24,8 +24,8 @@ const Pro = (() => {
     dlg.querySelector(".pro-reason").textContent = reason;
     dlg.querySelector(".pro-reason").hidden = !reason;
     dlg.querySelector(".pro-status").textContent = REQUIRED
-      ? (unlockedFlag ? "You have Pro. Thanks for supporting GCM Track!" : "Pro is coming to the App Store.")
-      : "Free during early access: everything below is already on.";
+      ? (unlockedFlag ? "You have Pro. Thanks for supporting GCM Track!" : "Pro is coming soon to the App Store.")
+      : "Everything below is free while the app is in early access.";
     dlg.querySelector(".pro-list").innerHTML = FEATURES.map(([icon, title, text]) =>
       `<li><span class="pro-icon">${icon}</span><div><b>${title}</b><br><span class="muted">${text}</span></div></li>`).join("");
     dlg.showModal();

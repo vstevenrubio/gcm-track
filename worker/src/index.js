@@ -72,7 +72,7 @@ async function handle(req, env) {
   }
   if (url.pathname === "/test") {
     if (!validSubscription(body.subscription)) return json({ error: "invalid" }, h, 400);
-    const status = await sendPush(body.subscription, JSON.stringify({ title: "GCM Track alerts are on", body: "You'll get a notification here when your train's track is posted.", tag: "test" }), vapid(env));
+    const status = await sendPush(body.subscription, JSON.stringify({ title: "You’re all set", body: "We’ll let you know here as soon as your train’s track is posted.", tag: "test" }), vapid(env));
     return json({ status }, h, status < 300 ? 200 : 502);
   }
   return json({ error: "not found" }, h, 404);
@@ -135,7 +135,7 @@ async function check(env) {
     const tag = `train-${w.train}-${p.date}`;
 
     if (p.canceled) {
-      if (!(await getEvent(w, p.date, "cancel")) && await push(w, `Train ${w.train} is canceled`, `Your ${p.time ? nyTime(p.time) + " " : ""}train from Grand Central won't run today. Check the boards for the next one.`, tag))
+      if (!(await getEvent(w, p.date, "cancel")) && await push(w, `Your train is canceled`, `Train ${w.train}${p.time ? " (" + nyTime(p.time) + ")" : ""} won’t run today. Check the boards for the next one.`, tag))
         await setEvent(w, p.date, "cancel", 1);
       continue;
     }
@@ -143,8 +143,10 @@ async function check(env) {
     if (p.track) {
       const prev = await env.DB.prepare("SELECT track FROM sent WHERE watch_id = ? AND date = ?").bind(w.id, p.date).first();
       if (prev?.track !== p.track) {
-        const title = prev ? `Track change: now ${p.track} · ${level(p.track)}` : `Track ${p.track} · ${level(p.track)}`;
-        const body = `${p.time ? nyTime(p.time) + " " : ""}train ${w.train} from Grand Central${prev ? ` (was ${prev.track})` : ""}. Head down now.`;
+        const lvl = level(p.track).toLowerCase(), when = p.time ? nyTime(p.time) + " " : "";
+        const title = prev ? `Track change: now track ${p.track}` : `Your train is on track ${p.track}`;
+        const body = prev ? `Your ${when}train moved from track ${prev.track} to ${p.track}, ${lvl}.`
+          : `Head to the ${lvl} for your ${when}train (${w.train}).`;
         if (await push(w, title, body, tag))
           await env.DB.prepare("INSERT OR REPLACE INTO sent (watch_id, date, track) VALUES (?, ?, ?)").bind(w.id, p.date, p.track).run();
         if (gone.has(w.endpoint)) continue;
@@ -158,7 +160,7 @@ async function check(env) {
       const late = sched ? Math.round((p.time - sched) / 60) : 0;
       const told = +((await getEvent(w, p.date, "delay"))?.value || 0);
       if (late >= DELAY_STEP && late >= told + DELAY_STEP) {
-        if (await push(w, `Train ${w.train} running ${late} min late`, `Now leaves Grand Central at ${nyTime(p.time)} (scheduled ${nyTime(sched)}).`, `delay-${tag}`))
+        if (await push(w, `Your train is running ${late} min late`, `The ${nyTime(sched)} (${w.train}) now leaves at ${nyTime(p.time)}.`, `delay-${tag}`))
           await setEvent(w, p.date, "delay", late);
       }
     }

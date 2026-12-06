@@ -14,7 +14,7 @@ const Alerts = (() => {
   function mode(train, date) { return watches.has(train + "|") ? "daily" : watches.has(train + "|" + date) ? "today" : "off"; }
   function button(train, date) {
     const m = mode(train, date);
-    const text = { off: "🔕 Alert me when the track posts", today: "🔔 Alert on · today", daily: "🔁 Alert on · every day" }[m];
+    const text = { off: "🔔 Tell me when the track is posted", today: "✓ I’ll tell you · today only", daily: "✓ I’ll tell you · every day" }[m];
     return `<button class="bell ${m}" data-train="${train}" data-date="${date}">${text}</button>`;
   }
 
@@ -29,7 +29,7 @@ const Alerts = (() => {
     const reg = await navigator.serviceWorker.ready;
     let sub = await reg.pushManager.getSubscription();
     if (sub) return { sub, isNew: false };
-    if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are turned off for GCM Track. Turn them on in iPhone Settings → Notifications → GCM Track.");
+    if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are off for GCM Track. You can turn them on in Settings → Notifications → GCM Track.");
     const { publicKey } = await (await fetch(API + "/vapid")).json();
     sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
     return { sub, isNew: true };
@@ -37,7 +37,7 @@ const Alerts = (() => {
 
   async function toggle(train, date) {
     if (!supported() || (isIos && !installed())) {
-      alert("To get track alerts, add GCM Track to your Home Screen first:\n\nIn Safari tap Share → Add to Home Screen, then open GCM Track from the icon and tap the bell again.");
+      alert("One quick step first: add GCM Track to your Home Screen.\n\nIn Safari, tap Share, then “Add to Home Screen.” Open GCM Track from the new icon and tap this button again.");
       return;
     }
     const { sub, isNew } = await subscription();
