@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>GCM Track</title>
-<meta name="description" content="Predicts which Grand Central Madison track your LIRR train will leave from.">
+<meta name="description" content="Know your track before it’s posted: Grand Central Madison, Penn Station and Grand Central Terminal.">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,12 +13,12 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <header>
   <div>
-    <h1><button id="dest" class="dest" aria-label="Change destination">Grand Central → <span id="dest-name">Mineola</span> <span class="caret">▾</span></button></h1>
+    <h1><button id="hub" class="dest" aria-label="Change departure station"><span id="hub-name">Grand Central Madison</span> <span class="caret">▾</span></button> → <button id="dest" class="dest" aria-label="Change destination"><span id="dest-name">Mineola</span> <span class="caret">▾</span></button></h1>
     <p id="status" class="muted">Loading…</p>
   </div>
   <button id="refresh" aria-label="Refresh">↻</button>
@@ -41,22 +41,31 @@
     <ul class="pro-list"></ul>
   </div>
 </dialog>
+<dialog id="hubs" class="sheet" aria-labelledby="hubs-title">
+  <div class="sheet-head"><h2 id="hubs-title">Where are you leaving from?</h2><button class="link close">Done</button></div>
+  <ul id="hubs-list" class="pick-list"></ul>
+  <div class="sheet-body">
+    <h3 class="soon-title">Coming next. Tap the ones you want</h3>
+    <ul id="soon-list" class="soon-list"></ul>
+  </div>
+</dialog>
 <dialog id="picker" aria-label="Choose your station">
   <div class="picker-head">
     <input id="picker-q" type="search" placeholder="Search stations" autocomplete="off" enterkeyhint="search">
     <button id="picker-close" class="link">Done</button>
   </div>
-  <p class="muted picker-note">Show trains from Grand Central that stop at:</p>
+  <p id="picker-note" class="muted picker-note">Show trains that stop at:</p>
   <ul id="picker-list"></ul>
 </dialog>
 <footer class="muted">
-  <p><b>Upper level</b>: tracks 201–204 · <b>Lower level</b>: tracks 301–304</p>
+  <p id="hub-note"></p>
   <p><button id="pro-link" class="link inline">★ GCM Track Pro</button> · <a href="privacy.html">Privacy</a> · <a href="https://github.com/vstevenrubio/gcm-track/issues">Support</a></p>
   <p>Confirmed and planned tracks come straight from the MTA. Further out, we guess from the tracks each train used on past days. GCM Track isn’t made by the MTA, so always check the station boards too.</p>
 </footer>
-<script src="gtfsrt.js"></script>
-<script src="pro.js"></script>
-<script src="alerts.js"></script>
-<script src="app.js"></script>
+<script src="gtfsrt.js?v=11"></script>
+<script src="hubs.js?v=11"></script>
+<script src="pro.js?v=11"></script>
+<script src="alerts.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

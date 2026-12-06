@@ -1,4 +1,4 @@
-// Minimal GTFS-realtime decoder for the LIRR feed, including the MTA railroad extension (field 1005 = track).
+// Minimal GTFS-realtime decoder for the MTA railroad feeds (LIRR, Metro-North), including the track extension (field 1005).
 const GtfsRt = (() => {
   const URL = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr";
   const td = new TextDecoder();
@@ -29,12 +29,12 @@ const GtfsRt = (() => {
         let track = ""; if (u[1005]) { const x = msg(b, ...u[1005][0]); if (x[1]) track = s(x[1][0]); }
         return { stop: u[4] ? s(u[4][0]) : "", time, track };
       });
-      trips.push({ id, train: id.split("_")[2] || id, date: t[3] ? s(t[3][0]) : "", dir: t[6] ? t[6][0] : null, canceled: (t[4] || [0])[0] === 3, stops });
+      trips.push({ id, train: id.split("_")[2] || id, date: t[3] ? s(t[3][0]) : "", startTime: t[2] ? s(t[2][0]) : "", route: t[5] ? s(t[5][0]) : "", dir: t[6] ? t[6][0] : null, canceled: (t[4] || [0])[0] === 3, stops });
     }
     return { timestamp: header[3] ? header[3][0] : null, trips };
   }
-  async function fetchFeed() {
-    const r = await fetch(URL, { cache: "no-store" });
+  async function fetchFeed(url = URL) {
+    const r = await fetch(url, { cache: "no-store" });
     if (!r.ok) throw new Error("MTA feed " + r.status);
     return decode(await r.arrayBuffer());
   }

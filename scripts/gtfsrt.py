@@ -1,4 +1,4 @@
-"""Tiny dependency-free decoder for the LIRR GTFS-realtime feed (incl. MTA track extension 1005)."""
+"""Tiny dependency-free decoder for the MTA railroad GTFS-realtime feeds (incl. MTA track extension 1005)."""
 import urllib.request
 
 FEED_URL = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr"
@@ -36,14 +36,14 @@ def msg(b, start=0, end=None):
     return out
 
 
-def fetch():
-    req = urllib.request.Request(FEED_URL, headers={"User-Agent": "gcm-track-logger"})
+def fetch(url=FEED_URL):
+    req = urllib.request.Request(url, headers={"User-Agent": "gcm-track-logger"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read()
 
 
 def trips(b):
-    """Yield dicts: trip_id, train, start_date, direction, canceled, stops[{stop, time, track}]."""
+    """Yield dicts: trip_id, train, start_date, start_time, route_id, direction, canceled, stops[{stop, time, track}]."""
     s = lambda r: b[r[0]:r[1]].decode()
     feed = msg(b)
     for er in feed.get(2, []):
@@ -72,6 +72,8 @@ def trips(b):
             "trip_id": trip_id,
             "train": trip_id.split("_")[2] if trip_id.count("_") >= 2 else trip_id,
             "start_date": s(td[3][0]) if 3 in td else "",
+            "start_time": s(td[2][0]) if 2 in td else "",
+            "route_id": s(td[5][0]) if 5 in td else "",
             "direction": td.get(6, [None])[0],
             "canceled": td.get(4, [0])[0] == 3,
             "stops": stops,

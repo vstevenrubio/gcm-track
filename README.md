@@ -1,6 +1,6 @@
 # GCM Track
 
-iPhone web app that shows which Grand Central Madison track your LIRR train leaves from (pick your station; Mineola by default),
+iPhone web app that shows which track your train leaves from at Grand Central Madison and Penn Station (LIRR) and Grand Central Terminal (Metro-North),
 and predicts it before the MTA posts it.
 
 * **Posted track**: read live from the MTA LIRR GTFS-realtime feed (no API key; it allows browser access).

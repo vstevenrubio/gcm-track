@@ -66,5 +66,5 @@ const Alerts = (() => {
     } catch { /* offline: keep local copy */ }
   }
 
-  return { button, toggle, sync };
+  return { API, button, toggle, sync };
 })();

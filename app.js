@@ -1,25 +1,30 @@
-// GCM Track — predicts the Grand Central Madison track for your LIRR train (Mineola by default; any station via the picker).
-const GCT = "349";
-const VALID = ["201", "202", "203", "204", "301", "302", "303", "304"];
+// GCM Track — predicts which track your train leaves from at big New York stations
+// (Grand Central Madison and Penn Station for the LIRR, Grand Central Terminal for Metro-North). Stations live in hubs.js.
 const TZ = "America/New_York";
 const HALF_LIFE_DAYS = 45;          // older observations count less
 const WINDOW_BEFORE = 15 * 60;      // keep departed trains visible for 15 min
 const WINDOW_AFTER = 5 * 3600;      // look ahead 5 hours
-const LOCAL_KEY = "gcm-local-history";
-const DEST_KEY = "gcm-dest";
-const MINEOLA = "132";
+const MINE_AHEAD = 24 * 3600;       // "My trains" looks a day ahead
+const HUB_KEY = "gcm-hub";
+const VOTES_KEY = "gcm-votes";
 
-const TT_URL = "https://backend-unified.mylirr.org/arrivals/GCT"; // server behind the MTA TrainTime app (unofficial)
-// true = use only the MTA's official public feed (safe for a paid/App Store build; tracks post a few minutes later,
+const TT_BASE = "https://backend-unified.mylirr.org/arrivals/"; // server behind the MTA TrainTime app (unofficial)
+// true = use only the MTA's official public feeds (safe for a paid/App Store build; tracks post a few minutes later,
 // and no "planned" track). Keep in step with DATA_SOURCE in worker/wrangler.toml and OFFICIAL_ONLY in the workflow.
 const OFFICIAL_ONLY = false;
-const MINE_AHEAD = 24 * 3600;       // "My trains" looks a day ahead
-const SAVED_KEY = "gcm-saved";
 
-const state = { schedule: null, history: {}, planned: {}, live: new Map(), tt: new Map(), liveAt: null, filter: "direct", dest: MINEOLA, destIdx: null, error: null };
-
-// TrainTime "sched_track" codes: U1-U4 = upper level 201-204, L1-L4 = lower level 301-304.
-const schedToTrack = (s) => /^[UL][1-4]$/.test(s || "") ? (s[0] === "U" ? "20" : "30") + s[1] : "";
+const state = {
+  hub: HUBS.gcm, gen: 0, schedule: null, byStart: new Map(), history: {}, planned: {}, live: new Map(), tt: new Map(),
+  liveAt: null, filter: "direct", dest: null, destIdx: null, error: null,
+};
+// Per-station storage keys. For Grand Central Madison these are the original keys ("gcm-dest", ...).
+const key = (name) => `${state.hub.id}-${name}`;
+// Alert / train id across stations: plain number for Grand Central Madison, "penn:1234" etc. elsewhere.
+const alertId = (n) => state.hub.id === "gcm" ? n : `${state.hub.id}:${n}`;
+const store = {
+  get(k, fallback) { try { const v = localStorage.getItem(k); return v == null ? fallback : JSON.parse(v); } catch { return fallback; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
 
 // ---------- time helpers (always New York time, whatever the phone is set to) ----------
 const nyParts = (ms) => Object.fromEntries(new Intl.DateTimeFormat("en-US", {
@@ -33,70 +38,79 @@ function gtfsToEpoch(date, secs) {
   const noon = noonGuess - nyOffsetMs(noonGuess);
   return noon - 12 * 3600e3 + secs * 1000;
 }
+const hmsToSecs = (t) => { const [h, m, s] = t.split(":").map(Number); return h * 3600 + m * 60 + (s || 0); };
 const fmtTime = (ms) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" }).format(ms);
 const daysBetween = (a, b) => Math.round((gtfsToEpoch(a, 43200) - gtfsToEpoch(b, 43200)) / 86400e3);
 const isWeekend = (date) => { const d = new Date(gtfsToEpoch(date, 43200)).getUTCDay(); return d === 0 || d === 6; };
 
 // ---------- history (shared file + what this phone has seen) ----------
-function loadLocal() { try { return JSON.parse(localStorage.getItem(LOCAL_KEY)) || {}; } catch { return {}; } }
-function saveLocal(h) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(h)); } catch { /* private mode */ } }
+const loadLocal = () => store.get(key("local-history"), {});
 function mergeHistory(shared) {
-  const merged = {}, local = loadLocal();
-  for (const src of [shared, local]) for (const [train, days] of Object.entries(src || {})) Object.assign(merged[train] ||= {}, days);
+  const merged = {};
+  for (const src of [shared, loadLocal()]) for (const [train, days] of Object.entries(src || {})) Object.assign(merged[train] ||= {}, days);
   state.history = merged;
 }
 function recordObservations(obs) {
   const local = loadLocal(); let changed = false;
   for (const { train, date, track } of obs) {
-    if (date && VALID.includes(track) && local[train]?.[date] !== track) { (local[train] ||= {})[date] = track; changed = true; }
+    if (date && state.hub.isTrack(track) && local[train]?.[date] !== track) { (local[train] ||= {})[date] = track; changed = true; }
   }
-  if (changed) { saveLocal(local); for (const [k, v] of Object.entries(local)) Object.assign(state.history[k] ||= {}, v); }
+  if (changed) { store.set(key("local-history"), local); for (const [k, v] of Object.entries(local)) Object.assign(state.history[k] ||= {}, v); }
 }
 // How often the MTA's planned track turned out to be the real one (all trains, past days).
 function planReliability(today) {
-  let hit = 0, platHit = 0, n = 0;
+  let hit = 0, n = 0;
   for (const [train, days] of Object.entries(state.planned)) for (const [date, plan] of Object.entries(days)) {
     const actual = state.history[train]?.[date];
-    if (date < today && actual) { n++; if (actual === plan) hit++; if (platOf(actual) === platOf(plan)) platHit++; }
+    if (date < today && actual) { n++; if (actual === plan) hit++; }
   }
-  return n ? { track: hit / n, platform: platHit / n, n } : null;
+  return n ? { track: hit / n, n } : null;
 }
 
 // ---------- destination ----------
-const destName = () => state.schedule?.stations?.find(s => s.id === state.dest)?.name || "Mineola";
-// Minutes from leaving GCM to arriving at the chosen station, or null if the train doesn't stop there.
+const destName = () => state.schedule?.stations?.find(s => s.id === state.dest)?.name || state.hub.defaultDest;
+// Minutes from leaving the hub to arriving at the chosen station, or null if the train doesn't stop there.
 function minsTo(trip) {
   const i = state.destIdx;
   if (i == null || !trip.x) return null;
   for (let k = 0; k < trip.x.length; k += 2) if (trip.x[k] === i) return trip.x[k + 1];
   return null;
 }
+function defaultDest() {
+  const st = state.schedule.stations;
+  return (st.find(s => s.name === state.hub.defaultDest) || st[0])?.id;
+}
 function setDest(id) {
   state.dest = id;
   const i = state.schedule?.stations ? state.schedule.stations.findIndex(s => s.id === id) : -1;
   state.destIdx = i < 0 ? null : i;
-  try { localStorage.setItem(DEST_KEY, id); } catch {}
+  store.set(key("dest"), id);
+  updateHeader();
+}
+function updateHeader() {
   const name = destName();
+  document.getElementById("hub-name").textContent = state.hub.short;
   document.getElementById("dest-name").textContent = name;
   document.getElementById("f-direct").textContent = name + " trains";
-  document.title = "GCM Track · " + name;
+  document.getElementById("hub-note").innerHTML = state.hub.note;
+  document.title = `GCM Track · ${state.hub.short} → ${name}`;
 }
 
-// ---------- my trains (saved train numbers) ----------
+// ---------- my trains (saved train numbers, per station) ----------
 let saved = new Set();
-try { saved = new Set(JSON.parse(localStorage.getItem(SAVED_KEY)) || []); } catch {}
+const loadSaved = () => { saved = new Set(store.get(key("saved"), [])); };
 function toggleSaved(train) {
   if (saved.has(train)) saved.delete(train);
   else if (saved.size >= Pro.limit("saved")) return Pro.show(`The free version saves ${Pro.FREE.saved} train. Pro saves as many as you like.`);
   else saved.add(train);
-  try { localStorage.setItem(SAVED_KEY, JSON.stringify([...saved])); } catch {}
+  store.set(key("saved"), [...saved]);
   render();
 }
 
 // ---------- prediction ----------
 function tally(obs, today, weight, out) {
   for (const [date, track] of Object.entries(obs || {})) {
-    if (date >= today || !VALID.includes(track)) continue;
+    if (date >= today || !state.hub.isTrack(track)) continue;
     const age = daysBetween(today, date);
     const sameKind = isWeekend(date) === isWeekend(today) ? 1 : 0.4;
     const w = weight * sameKind * Math.pow(0.5, age / HALF_LIFE_DAYS);
@@ -107,7 +121,7 @@ function predict(trip, date) {
   let res = { scores: {}, n: 0, basis: "this train" };
   tally(state.history[trip.n], date, 1, res);
   if (res.n < 3) {
-    // Not enough history for this exact train: borrow from same-branch trains leaving within an hour.
+    // Not enough history for this exact train: borrow from same-line trains leaving within an hour.
     const similar = { scores: {}, n: 0 }, servesDest = minsTo(trip) != null;
     for (const o of state.schedule.trips) if (o.n !== trip.n && o.r === trip.r && Math.abs(o.d - trip.d) <= 3600 && (!servesDest || minsTo(o) != null)) tally(state.history[o.n], date, 0.35, similar);
     if (res.n === 0 && similar.n) res = { ...similar, basis: "similar trains" };
@@ -116,49 +130,55 @@ function predict(trip, date) {
   const total = Object.values(res.scores).reduce((a, b) => a + b, 0);
   if (!total) return null;
   const ranked = Object.entries(res.scores).map(([track, s]) => ({ track, p: s / total })).sort((a, b) => b.p - a.p);
-  const plat = {};
-  for (const x of ranked) plat[platOf(x.track)] = (plat[platOf(x.track)] || 0) + x.p;
-  const platforms = Object.entries(plat).map(([pk, p]) => ({ pk, p })).sort((a, b) => b.p - a.p);
-  return { ranked, platforms, n: res.n, basis: res.basis };
+  return { ranked, n: res.n, basis: res.basis };
 }
-
-// ---------- platforms: each level of each cavern is one island platform serving two tracks ----------
-const platOf = (tr) => tr[0] + ("12".includes(tr[2]) ? "W" : "E");               // "304" -> "3E"
 
 // ---------- data loading ----------
 async function loadStatic() {
+  const hub = state.hub;
   const [sched, hist] = await Promise.all([
-    fetch("data/schedule.json", { cache: "no-cache" }).then(r => r.json()),
-    fetch("data/history.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : { trains: {} }).catch(() => ({ trains: {} })),
+    fetch(hub.schedule, { cache: "no-cache" }).then(r => { if (!r.ok) throw new Error("timetable " + r.status); return r.json(); }),
+    fetch(hub.history, { cache: "no-cache" }).then(r => r.ok ? r.json() : { trains: {} }).catch(() => ({ trains: {} })),
   ]);
+  if (hub !== state.hub) return false;
   state.schedule = sched; mergeHistory(hist.trains); state.planned = hist.planned || {};
+  state.byStart = new Map();
+  if (hub.match === "start") for (const t of sched.trips) state.byStart.set(t.r + "|" + t.d, t.n);
+  return true;
 }
-async function loadGtfsRt() {
-  const feed = await GtfsRt.fetchFeed(), live = new Map(), obs = [];
+async function loadGtfsRt(gen) {
+  const hub = state.hub, feed = await GtfsRt.fetchFeed(RT_FEEDS[hub.rt]), live = new Map(), obs = [];
   for (const t of feed.trips) {
-    if (t.dir !== 0) continue;
-    const s = t.stops.find(x => x.stop === GCT);
-    if (s || t.canceled) live.set(t.train + "|" + t.date, { time: s?.time ?? null, track: VALID.includes(s?.track) ? s.track : "", canceled: t.canceled });
-    if (s) obs.push({ train: t.train, date: t.date, track: s.track });
+    let train;
+    if (hub.match === "train") { if (t.dir !== 0) continue; train = t.train; }
+    else { train = t.startTime && state.byStart.get(t.route + "|" + hmsToSecs(t.startTime)); if (!train) continue; }
+    const s = t.stops.find(x => x.stop === hub.stop);
+    if (s || t.canceled) live.set(train + "|" + t.date, { time: s?.time ?? null, track: hub.isTrack(s?.track) ? s.track : "", canceled: t.canceled });
+    if (s) obs.push({ train, date: t.date, track: s.track });
   }
+  if (gen !== state.gen) return;
   state.live = live; recordObservations(obs);
 }
-async function loadTrainTime() {
-  const r = await fetch(TT_URL, { cache: "no-store", headers: { "Accept-Version": "3.0" } });
+async function loadTrainTime(gen) {
+  const hub = state.hub;
+  const r = await fetch(TT_BASE + hub.tt, { cache: "no-store", headers: { "Accept-Version": "3.0" } });
   if (!r.ok) throw new Error("TrainTime " + r.status);
   const tt = new Map(), obs = [];
   for (const a of (await r.json()).arrivals || []) {
     if (a.direction !== "E" || a.railroad !== "LIRR") continue;
     const date = (a.run_date || "").replace(/-/g, "");
-    const rec = { time: a.time, track: VALID.includes(a.track) ? a.track : "", planned: schedToTrack(a.sched_track), canceled: !!a.status?.canceled, unusual: !!a.nonstandard_track };
+    const rec = { time: a.time, track: hub.isTrack(a.track) ? a.track : "", planned: hub.planned(a.sched_track), canceled: !!a.status?.canceled, unusual: !!a.nonstandard_track };
     tt.set(a.train_num + "|" + date, rec);
     obs.push({ train: a.train_num, date, track: rec.track });
   }
+  if (gen !== state.gen) return;
   state.tt = tt; recordObservations(obs);
 }
 async function loadLive() {
-  const [tt, rt] = await Promise.allSettled([OFFICIAL_ONLY ? Promise.reject(new Error("off")) : loadTrainTime(), loadGtfsRt()]);
-  if (tt.status === "rejected" && rt.status === "rejected") { state.error = "Can’t reach live train info right now, so you’re seeing the regular timetable."; return; }
+  const gen = state.gen, useTT = state.hub.tt && !OFFICIAL_ONLY;
+  const results = await Promise.allSettled([useTT ? loadTrainTime(gen) : Promise.reject(new Error("off")), loadGtfsRt(gen)]);
+  if (gen !== state.gen) return;
+  if (results.every(r => r.status === "rejected")) { state.error = "Can’t reach live train info right now, so you’re seeing the regular timetable."; return; }
   state.liveAt = Date.now(); state.error = null;
 }
 
@@ -193,77 +213,79 @@ function departures() {
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const pct = (p) => Math.round(p * 100) + "%";
 function card({ t, date, sched, actual, live }) {
-  const now = Date.now(), mins = Math.round((actual - now) / 60000);
+  const hub = state.hub, now = Date.now(), mins = Math.round((actual - now) / 60000);
   const late = Math.round((actual - sched) / 60000);
   const route = state.schedule.routes[t.r] || { name: "", color: "#888" };
   const when = live?.canceled ? "Canceled" : mins < 0 ? "left" : mins === 0 ? "leaving now" : `in ${mins} min`;
   const m = minsTo(t);
   const arrive = m != null ? ` · ${esc(destName())} ${fmtTime(actual + m * 60000)}` : "";
   let badge, where = "";
-  // Badge: big track number, level (Upper/Lower) in small letters underneath.
-  const level = (tr) => tr[0] === "3" ? "Lower" : "Upper";
+  // Badge: big track number, level (Upper/Lower) in small letters underneath when the station has levels.
+  const level = (tr) => hub.level(tr);
+  const paren = (tr) => level(tr) ? ` (${level(tr).toLowerCase()} level)` : "";
   const trk = (kind, lbl, tr, foot) => `<div class="trk ${kind}"><div class="lbl">${lbl}</div>`
     + `<div class="num">${tr}</div><div class="pct">${foot}</div></div>`;
   const warn = live?.unusual ? `<br><span class="late">⚠ Heads up: this train isn’t using its usual track today.</span>` : "";
   const planned = live?.planned || state.planned[t.n]?.[date] || "";
   if (live?.track) {
-    badge = trk("posted", "Confirmed", live.track, level(live.track));
-    where = `<div class="where"><b>Track ${live.track} is posted.</b> Head to the ${level(live.track).toLowerCase()} level.${warn}</div>`;
+    badge = trk("posted", "Confirmed", live.track, level(live.track) || "Posted");
+    where = `<div class="where"><b>Track ${live.track} is posted.</b> ${level(live.track) ? `Head to the ${level(live.track).toLowerCase()} level.` : "Head to your train."}${warn}</div>`;
   } else if (planned) {
     const rel = planReliability(date), hist = predict(t, date);
-    badge = trk("guess", "Planned", planned, level(planned));
+    badge = trk("guess", "Planned", planned, level(planned) || "MTA plan");
     const histNote = hist && hist.ranked[0].track !== planned ? ` This train has often used track ${hist.ranked[0].track}, though.` : "";
     const outOf10 = rel && Math.round(rel.track * 10);
     const relNote = !rel ? "This is the MTA’s plan. It can still change before the track is posted."
       : rel.track >= 0.8 ? "This is the MTA’s plan, and it usually holds."
       : `This is the MTA’s plan. Lately it’s been right about ${outOf10} out of 10 times, so watch for a change.`;
-    where = `<div class="where"><b>Probably track ${planned}</b> (${level(planned).toLowerCase()} level)`
+    where = `<div class="where"><b>Probably track ${planned}</b>${paren(planned)}`
       + `<br><span class="alts">${relNote}${histNote}</span>${warn}</div>`;
   } else {
     const p = predict(t, date);
     if (p) {
       const top = p.ranked[0], alts = p.ranked.slice(1, 3).map(x => x.track);
       const basis = p.basis === "this train" ? `the last ${p.n === 1 ? "time" : p.n + " times"} this train ran` : "similar trains around this time";
-      badge = trk("guess", "Best guess", top.track, `${level(top.track)} · ${pct(top.p)}`);
-      where = `<div class="where"><b>Probably track ${top.track}</b> (${level(top.track).toLowerCase()} level)`
+      badge = trk("guess", "Best guess", top.track, `${level(top.track) ? level(top.track) + " · " : ""}${pct(top.p)}`);
+      where = `<div class="where"><b>Probably track ${top.track}</b>${paren(top.track)}`
         + `<br><span class="alts">Our guess, based on ${basis}.${alts.length ? ` Could also be ${alts.join(" or ")}.` : ""}</span></div>`;
     } else {
-      badge = `<div class="trk none"><div class="lbl">Track</div><div class="num">?</div><div class="pct">not posted yet</div></div>`;
-      where = `<div class="where"><span class="alts">No guess yet. The track usually posts about 10 minutes before the train leaves.</span></div>`;
+      badge = `<div class="trk none"><div class="lbl">Track</div><div class="num">?</div><div class="pct">${mins < 0 ? "not recorded" : "not posted yet"}</div></div>`;
+      if (mins >= 0) where = `<div class="where"><span class="alts">No guess yet. The track usually posts about 10 minutes before the train leaves.</span></div>`;
     }
   }
   const star = saved.has(t.n);
-  const day = state.filter === "mine" && date !== ymd(now) && date > ymd(now) ? `<small>tomorrow</small>` : "";
+  const day = state.filter === "mine" && date > ymd(now) ? `<small>tomorrow</small>` : "";
   return `<article class="card${mins < 0 ? " past" : ""}${live?.canceled ? " canceled" : ""}" style="--rc:${esc(route.color)}" data-train="${esc(t.n)}" data-date="${date}">
     <div class="time">${fmtTime(actual)}${day}<small>${when}</small><button class="star${star ? " on" : ""}" data-star="${esc(t.n)}" aria-label="${star ? "Remove from" : "Save to"} my trains">${star ? "★" : "☆"}</button></div>
     ${badge}
     <div class="sub">${esc(t.h)} · Train ${esc(t.n)}${late > 0 ? ` · <span class="late">${late} min late</span>` : ""}</div>
     <div class="sub">${esc(route.name)}${arrive} · <span class="hist-link">Track history ›</span></div>
     ${where}
-    ${mins >= 0 && !live?.canceled ? `<div class="alert-row">${Alerts.button(t.n, date)}</div>` : ""}
+    ${mins >= 0 && !live?.canceled ? `<div class="alert-row">${Alerts.button(alertId(t.n), date)}</div>` : ""}
   </article>`;
 }
 function render() {
-  if (!state.schedule) return;
+  const status = document.getElementById("status");
+  if (!state.schedule) { status.textContent = `${state.hub.line} · Loading…`; return; }
   const list = departures();
   const emptyMine = `<div class="empty">You haven’t saved any trains yet.<br>Tap the ☆ next to a train’s time and it’ll show up here.</div>`;
+  const tryJamaica = state.filter === "direct" && state.hub.line === "LIRR" && destName() !== "Jamaica" ? "<br>Try “All trains” and change at Jamaica." : "";
   document.getElementById("list").innerHTML = list.length ? list.map(card).join("")
-    : state.filter === "mine" ? (saved.size ? `<div class="empty">None of your saved trains run in the next 24 hours.</div>` : emptyMine) : `<div class="empty">No ${state.filter === "direct" ? "direct trains to " + esc(destName()) : "trains"} in the next ${WINDOW_AFTER / 3600} hours.${state.filter === "direct" && destName() !== "Jamaica" ? "<br>Try “All trains” and change at Jamaica." : ""}</div>`;
-  document.getElementById("status").textContent = state.error
-    || (state.liveAt ? `Live · updated ${fmtTime(state.liveAt)}` : "Showing the regular timetable");
+    : state.filter === "mine" ? (saved.size ? `<div class="empty">None of your saved trains run in the next 24 hours.</div>` : emptyMine)
+    : `<div class="empty">No ${state.filter === "direct" ? "direct trains to " + esc(destName()) : "trains"} in the next ${WINDOW_AFTER / 3600} hours.${tryJamaica}</div>`;
+  status.textContent = `${state.hub.line} · ` + (state.error || (state.liveAt ? `Live · updated ${fmtTime(state.liveAt)}` : "Showing the regular timetable"));
 }
 
 // ---------- track history for one train ----------
 function showHistory(train) {
   const trip = state.schedule.trips.find(t => t.n === train);
   const today = ymd(Date.now()), maxDays = Pro.limit("historyDays");
-  const days = Object.entries(state.history[train] || {})
-    .sort((a, b) => b[0].localeCompare(a[0]));
+  const days = Object.entries(state.history[train] || {}).sort((a, b) => b[0].localeCompare(a[0]));
   const shown = days.filter(([d]) => maxDays === Infinity || daysBetween(today, d) < maxDays);
   const counts = {};
   for (const [, tr] of days) counts[tr] = (counts[tr] || 0) + 1;
   const bars = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([tr, n]) =>
-    `<div class="bar"><span class="bar-lbl">${tr}<small>${tr[0] === "3" ? "Lower" : "Upper"}</small></span>`
+    `<div class="bar"><span class="bar-lbl">${tr}<small>${state.hub.level(tr)}</small></span>`
     + `<span class="bar-track"><span style="width:${Math.round(n / days.length * 100)}%"></span></span><span class="bar-n">${pct(n / days.length)}</span></div>`).join("");
   let match = 0, compared = 0;
   for (const [d, tr] of days) { const p = state.planned[train]?.[d]; if (p) { compared++; if (p === tr) match++; } }
@@ -273,7 +295,7 @@ function showHistory(train) {
   const hidden = days.length - shown.length;
   document.getElementById("hist-title").textContent = `Train ${train}` + (trip ? ` · ${fmtTime(gtfsToEpoch(today, trip.d))} to ${trip.h}` : "");
   document.getElementById("hist-body").innerHTML = days.length ? `
-    <p class="muted">Tracks this train used over ${days.length} ${days.length === 1 ? "day" : "days"}${compared ? `. The MTA’s plan was right ${match} of ${compared} times.` : "."}</p>
+    <p class="muted">Tracks this train used at ${esc(state.hub.short)} over ${days.length} ${days.length === 1 ? "day" : "days"}${compared ? `. The MTA’s plan was right ${match} of ${compared} times.` : "."}</p>
     <div class="bars">${bars}</div>
     <ul class="hist-days">${rows}</ul>
     ${hidden ? `<button class="link pro-more">See ${hidden} older ${hidden === 1 ? "day" : "days"} with Pro</button>` : ""}`
@@ -281,10 +303,11 @@ function showHistory(train) {
   document.getElementById("hist").showModal();
 }
 
-// ---------- station picker ----------
+// ---------- destination picker ----------
 function openPicker() {
   if (!state.schedule?.stations) return;
   const dlg = document.getElementById("picker"), q = document.getElementById("picker-q");
+  document.getElementById("picker-note").textContent = `Show trains from ${state.hub.name} that stop at:`;
   q.value = ""; fillPicker(""); dlg.showModal();
   if (!matchMedia("(pointer: coarse)").matches) q.focus();
 }
@@ -296,7 +319,40 @@ function fillPicker(query) {
     || `<li class="muted">No station matches “${esc(query)}”</li>`;
 }
 
+// ---------- departure station ("hub") picker ----------
+function openHubs() {
+  const votes = store.get(VOTES_KEY, []);
+  document.getElementById("hubs-list").innerHTML = Object.values(HUBS).map(h =>
+    `<li><button data-hub="${h.id}" class="${h.id === state.hub.id ? "on" : ""}"><b>${esc(h.name)}</b>${h.id === state.hub.id ? " ✓" : ""}<br><span class="muted">${esc(h.line)} · ${esc(h.city)}</span></button></li>`).join("");
+  document.getElementById("soon-list").innerHTML = HUBS_SOON.map(n => {
+    const voted = votes.includes(n);
+    return `<li><span>${esc(n)}</span><button class="vote${voted ? " on" : ""}" data-vote="${esc(n)}" ${voted ? "disabled" : ""}>${voted ? "✓ Asked" : "I want this"}</button></li>`;
+  }).join("");
+  document.getElementById("hubs").showModal();
+}
+async function vote(name, btn) {
+  const votes = store.get(VOTES_KEY, []);
+  if (votes.includes(name)) return;
+  btn.disabled = true; btn.textContent = "✓ Asked"; btn.classList.add("on");
+  store.set(VOTES_KEY, [...votes, name]);
+  fetch(Alerts.API + "/vote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) }).catch(() => {});
+}
+async function setHub(id) {
+  if (!HUBS[id]) id = "gcm";
+  state.gen++;
+  state.hub = HUBS[id]; store.set(HUB_KEY, id);
+  state.schedule = null; state.live = new Map(); state.tt = new Map(); state.liveAt = null; state.error = null;
+  loadSaved(); updateHeader();
+  document.getElementById("list").innerHTML = ""; render();
+  try { if (!(await loadStatic())) return; }
+  catch (e) { document.getElementById("status").textContent = "Couldn’t load the timetable. Pull down to try again."; return; }
+  const dest = store.get(key("dest"), null);
+  setDest(dest && state.schedule.stations.some(s => s.id === dest) ? dest : defaultDest());
+  render(); await refresh();
+}
+
 async function refresh() {
+  if (!state.schedule) return;
   const btn = document.getElementById("refresh"); btn.classList.add("spin");
   await loadLive(); render(); btn.classList.remove("spin");
 }
@@ -305,26 +361,32 @@ function setFilter(f) {
   document.getElementById("f-direct").classList.toggle("on", f === "direct");
   document.getElementById("f-all").classList.toggle("on", f === "all");
   document.getElementById("f-mine").classList.toggle("on", f === "mine");
-  try { localStorage.setItem("gcm-filter", f); } catch {}
+  store.set("gcm-filter", f);
   render();
 }
 
-(async function init() {
-  try { const f = localStorage.getItem("gcm-filter"); if (f) state.filter = f; } catch {}
-  try { state.dest = localStorage.getItem(DEST_KEY) || MINEOLA; } catch {}
-  setDest(state.dest);
-  const dlg = document.getElementById("picker");
+(function init() {
+  // Old versions saved these as plain strings; read them either way.
+  try { const f = localStorage.getItem("gcm-filter"); if (f) state.filter = f.replace(/"/g, ""); } catch {}
+  try { const d = localStorage.getItem("gcm-dest"); if (d && d[0] !== '"') localStorage.setItem("gcm-dest", JSON.stringify(d)); } catch {}
+  const picker = document.getElementById("picker"), hubs = document.getElementById("hubs");
   document.getElementById("dest").onclick = openPicker;
+  document.getElementById("hub").onclick = openHubs;
   document.getElementById("picker-q").oninput = (e) => fillPicker(e.target.value);
-  document.getElementById("picker-close").onclick = () => dlg.close();
-  dlg.addEventListener("click", (e) => {
-    if (e.target === dlg) return dlg.close();                       // tap outside the sheet
+  document.getElementById("picker-close").onclick = () => picker.close();
+  picker.addEventListener("click", (e) => {
+    if (e.target === picker) return picker.close();                 // tap outside the sheet
     const b = e.target.closest("button[data-id]"); if (!b) return;
-    setDest(b.dataset.id); dlg.close();
+    setDest(b.dataset.id); picker.close();
     if (state.filter !== "direct") setFilter("direct"); else render();
     window.scrollTo(0, 0);
   });
-  setFilter(state.filter);
+  hubs.addEventListener("click", (e) => {
+    const v = e.target.closest("button[data-vote]"); if (v) return vote(v.dataset.vote, v);
+    const b = e.target.closest("button[data-hub]"); if (!b) return;
+    hubs.close(); window.scrollTo(0, 0);
+    if (b.dataset.hub !== state.hub.id) setHub(b.dataset.hub);
+  });
   document.getElementById("refresh").onclick = refresh;
   document.getElementById("f-direct").onclick = () => setFilter("direct");
   document.getElementById("f-all").onclick = () => setFilter("all");
@@ -345,9 +407,8 @@ function setFilter(f) {
     try { await Alerts.toggle(b.dataset.train, b.dataset.date); } catch (err) { alert("Sorry, that alert didn’t save. " + err.message); }
     render();
   });
-  try { await loadStatic(); } catch (e) { document.getElementById("status").textContent = "Couldn't load schedule: " + e.message; return; }
-  setDest(state.dest);
-  render(); await refresh();
+  setFilter(state.filter);
+  setHub(store.get(HUB_KEY, "gcm"));
   setInterval(() => { if (!document.hidden) refresh(); }, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
